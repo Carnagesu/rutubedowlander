@@ -13,8 +13,8 @@ try {
     $expected = ($line -split '\s+')[0]
     if ((Get-FileHash "$tmp/yt-dlp.exe" -Algorithm SHA256).Hash -ne $expected) { throw 'yt-dlp checksum mismatch' }
     Copy-Item "$tmp/yt-dlp.exe" $Destination -Force
-    $ff = 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip'
-    Invoke-WebRequest $ff -OutFile "$tmp/ffmpeg.zip"
+    $ff = 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip'
+Invoke-WebRequest $ff -OutFile "$tmp/ffmpeg.zip" -MaximumRetryCount 3 -RetryIntervalSec 5
     Expand-Archive "$tmp/ffmpeg.zip" -DestinationPath "$tmp/ffmpeg"
     $exe = Get-ChildItem "$tmp/ffmpeg" -Recurse -Filter ffmpeg.exe | Select-Object -First 1
     if (-not $exe) { throw 'ffmpeg.exe not found in archive' }
