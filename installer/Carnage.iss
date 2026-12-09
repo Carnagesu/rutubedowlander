@@ -1,5 +1,5 @@
 ﻿#define MyAppName "Carnage Video Downloader"
-#define MyAppVersion "0.1.0"
+#define MyAppVersion "0.2.1"
 [Setup]
 AppId={{F32072B9-FEEB-48D7-A8A1-260D643D402C}
 AppName={#MyAppName}

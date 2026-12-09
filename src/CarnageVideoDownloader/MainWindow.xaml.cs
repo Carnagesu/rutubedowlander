@@ -32,7 +32,7 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<VideoRow> rows = new();
     private readonly string tools = Path.Combine(AppContext.BaseDirectory, "tools");
     private string Engine => Path.Combine(tools, "yt-dlp.exe");
-    private string collection = "", collectionId = "";
+    private string collection = "", collectionId = "", loadedSite = "";
     private CancellationTokenSource? operation;
     private bool closing;
     public MainWindow()
@@ -41,12 +41,29 @@ public partial class MainWindow : Window
         VideoGrid.ItemsSource = rows;
         FolderBox.Text = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "Carnage");
     }
-    private static bool RutubeUrl(string? s) => Uri.TryCreate(s, UriKind.Absolute, out var u) && u.Scheme == "https" && (u.Host.Equals("rutube.ru", StringComparison.OrdinalIgnoreCase) || u.Host.Equals("www.rutube.ru", StringComparison.OrdinalIgnoreCase)) && string.IsNullOrEmpty(u.UserInfo) && u.IsDefaultPort;
-    private static string? VideoUrl(string? value)
+    private static string? Site(string? value)
     {
-        if (value is null) return null;
-        if (Regex.IsMatch(value, "^[a-fA-F0-9]{32}$")) return $"https://rutube.ru/video/{value}/";
-        return RutubeUrl(value) && Uri.TryCreate(value, UriKind.Absolute, out var u) && Regex.IsMatch(u.AbsolutePath, "^/(video/(private/)?|shorts/)[a-fA-F0-9]{32}/?$") ? value : null;
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var u) || u.Scheme != "https" ||
+            !string.IsNullOrEmpty(u.UserInfo) || !u.IsDefaultPort) return null;
+        var host = u.IdnHost.ToLowerInvariant();
+        foreach (var domain in new[] { "rutube.ru", "xvideos.com", "pornhub.com" })
+            if (host == domain || host.EndsWith("." + domain, StringComparison.Ordinal)) return domain;
+        return null;
+    }
+    private static string? VideoUrl(string? value, string source)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        if (source == "rutube.ru" && Regex.IsMatch(value, "^[a-fA-F0-9]{32}$"))
+            return $"https://rutube.ru/video/{value}/";
+        if (Site(value) != source || !Uri.TryCreate(value, UriKind.Absolute, out var u)) return null;
+        var path = u.AbsolutePath;
+        if (source == "rutube.ru")
+            return Regex.IsMatch(path, "^/(video/(private/)?|shorts/)[a-fA-F0-9]{32}/?$") ? value : null;
+        if (source == "pornhub.com")
+            return path.Equals("/view_video.php", StringComparison.OrdinalIgnoreCase) && Regex.IsMatch(u.Query, @"(?:^\?|&)viewkey=[a-zA-Z0-9]+(?:&|$)") ? value : null;
+        if (source == "xvideos.com")
+            return Regex.IsMatch(path, @"^/video(?:[0-9]+|\.[a-zA-Z0-9]+)(?:/|$)", RegexOptions.IgnoreCase) ? value : null;
+        return null;
     }
     private static string Field(JsonElement e, string key) => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
     private static string Safe(string s)
@@ -54,9 +71,24 @@ public partial class MainWindow : Window
         var invalid = Path.GetInvalidFileNameChars();
         s = new string(s.Select(c => invalid.Contains(c) || char.IsControl(c) ? '_' : c).ToArray()).Trim().TrimEnd('.',' ');
         if (s.Length > 90) s = s[..90].TrimEnd('.',' ');
-        if (string.IsNullOrWhiteSpace(s) || s == "." || s == "..") return "RUTUBE";
+        if (string.IsNullOrWhiteSpace(s) || s == "." || s == "..") return "Carnage";
         if (Regex.IsMatch(s, @"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)", RegexOptions.IgnoreCase)) s = "_" + s;
         return s;
+    }
+    // Keep the collection title intact unless Windows cannot represent it.
+    private static string CollectionFolder(string title)
+    {
+        var invalid = Path.GetInvalidFileNameChars();
+        var name = new string(title.Select(c => invalid.Contains(c) || char.IsControl(c) ? '_' : c).ToArray()).TrimEnd('.', ' ');
+        if (string.IsNullOrWhiteSpace(name) || name == "." || name == "..") return "Carnage";
+        if (Regex.IsMatch(name, @"^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])\s*(\.|$)", RegexOptions.IgnoreCase)) name = "_" + name;
+        if (name.Length > 240)
+        {
+            name = name[..240];
+            if (char.IsHighSurrogate(name[^1])) name = name[..^1];
+            name = name.TrimEnd('.', ' ');
+        }
+        return string.IsNullOrWhiteSpace(name) ? "Carnage" : name;
     }
     private string Browser => ((ComboBoxItem)BrowserBox.SelectedItem).Tag?.ToString() ?? "";
     private List<string> Common(string browser)
@@ -111,7 +143,9 @@ public partial class MainWindow : Window
     }
     private async void LoadClick(object sender,RoutedEventArgs e) => await Operate(async token =>
     {
-        RequireTools(); var url=UrlBox.Text.Trim(); if(!RutubeUrl(url)) throw new ArgumentException("Вставьте HTTPS-ссылку с rutube.ru.");
+        RequireTools(); var url=UrlBox.Text.Trim();
+        rows.Clear(); loadedSite="";
+        var source=Site(url) ?? throw new ArgumentException("Вставьте HTTPS-ссылку с поддерживаемой платформы.");
         rows.Clear(); collection=""; collectionId=""; Overall.Value=0; Summary.Text="Получение списка…";
         var a=Common(Browser); a.AddRange(new[]{"--flat-playlist","--dump-single-json","--skip-download","--yes-playlist","--",url});
         var r=await RunAsync(a,token); if(r.Code!=0) throw new IOException("Не удалось получить список. Проверьте журнал и доступность ссылки.");
@@ -119,17 +153,21 @@ public partial class MainWindow : Window
         if(root.TryGetProperty("entries",out var entries) && entries.ValueKind==JsonValueKind.Array)
         {
             collectionId=Field(root,"id"); if(collectionId.Length==0) collectionId=new Uri(url).AbsolutePath.Trim('/').Replace('/','_');
-            collection=Field(root,"title"); if(collection.Length==0 || collection==collectionId) collection="RUTUBE " + collectionId;
-            int n=0; foreach(var entry in entries.EnumerateArray()) { n++; AddEntry(entry,n); }
+            collection=Field(root,"title");
+            var playlistTitle=Field(root,"playlist_title");
+            if(string.IsNullOrWhiteSpace(collection) || (collection==collectionId && !string.IsNullOrWhiteSpace(playlistTitle))) collection=playlistTitle;
+            if(string.IsNullOrWhiteSpace(collection)) collection=source + " " + collectionId;
+            int n=0; foreach(var entry in entries.EnumerateArray()) { n++; AddEntry(entry,n,source); }
         }
-        else AddEntry(root,1,url);
+        else AddEntry(root,1,source,url);
+        loadedSite=source;
         Summary.Text=$"Найдено: {rows.Count}. {collection}";
         if(rows.Count==0) Log("Нет доступных видео. Закрытые, удалённые и неподдерживаемые записи могут отсутствовать.");
     });
-    private void AddEntry(JsonElement entry,int n,string? fallback=null)
+    private void AddEntry(JsonElement entry,int n,string source,string? fallback=null)
     {
         if(entry.ValueKind!=JsonValueKind.Object) return;
-        var url=VideoUrl(fallback) ?? VideoUrl(Field(entry,"url")) ?? VideoUrl(Field(entry,"webpage_url")) ?? VideoUrl(Field(entry,"id"));
+        var url=VideoUrl(Field(entry,"webpage_url"),source) ?? VideoUrl(Field(entry,"url"),source) ?? VideoUrl(fallback,source) ?? VideoUrl(Field(entry,"id"),source);
         if(url is null) { Log($"Запись {n}: неподдерживаемая ссылка, пропущена."); return; }
         var title=Field(entry,"title"); if(title.Length==0) title=$"Видео {n}";
         var duration="—"; if(entry.TryGetProperty("duration",out var d) && d.ValueKind==JsonValueKind.Number && d.TryGetDouble(out var seconds) && seconds>=0 && seconds<1e9) duration=TimeSpan.FromSeconds(seconds).ToString(@"hh\:mm\:ss");
@@ -140,7 +178,11 @@ public partial class MainWindow : Window
         RequireTools(true); var selected=rows.Where(x=>x.Selected).ToArray(); if(selected.Length==0) throw new InvalidOperationException("Сначала получите список и выберите видео.");
         var folder=Path.GetFullPath(FolderBox.Text.Trim()); var format=((ComboBoxItem)FormatBox.SelectedItem).Content.ToString()!; var quality=((ComboBoxItem)QualityBox.SelectedItem).Tag.ToString()!;
         var parallel=int.Parse(((ComboBoxItem)ThreadsBox.SelectedItem).Content.ToString()!,CultureInfo.InvariantCulture); var browser=Browser; var skip=SkipBox.IsChecked==true;
-        if(collection.Length>0) folder=Path.Combine(folder,Safe(collection)); Directory.CreateDirectory(folder);
+        if(loadedSite.Length==0) throw new InvalidOperationException("Сначала получите список видео.");
+        // Collections go directly into their named folder; single videos retain site grouping.
+        folder=Path.Combine(folder,collection.Length>0 ? CollectionFolder(collection) : Safe(loadedSite));
+        Directory.CreateDirectory(folder);
+        Log("Папка загрузки: " + folder);
         var archiveFolder=Path.Combine(folder,".carnage"); Directory.CreateDirectory(archiveFolder);
         var archive=Path.Combine(archiveFolder,Safe(format+"-"+(format=="MP3"?"audio":quality))+".txt");
         if(browser.Length>0) parallel=1; // Avoid simultaneous browser cookie database access.
@@ -181,9 +223,11 @@ public partial class MainWindow : Window
     private void OpenFolderClick(object sender,RoutedEventArgs e){try{var path=Path.GetFullPath(FolderBox.Text.Trim());Directory.CreateDirectory(path);Process.Start(new ProcessStartInfo(path){UseShellExecute=true});}catch(Exception ex){Log(ex.Message);}}
     private void LoginClick(object sender,RoutedEventArgs e)
     {
+        var site = Site(UrlBox.Text.Trim());
+        if (site is null) { Log("Сначала вставьте ссылку на поддерживаемую платформу."); return; }
         if(Browser.Length==0) BrowserBox.SelectedIndex=1;
-        if(MessageBox.Show("Откроется официальный RUTUBE в браузере по умолчанию. Войдите в выбранном браузере (при необходимости откройте адрес в нём вручную), затем полностью закройте браузер. При загрузке yt-dlp локально использует cookies выбранного браузера; пароль программе не передаётся. Используйте отдельный профиль/браузер для RUTUBE. Продолжить?","Вход в RUTUBE",MessageBoxButton.YesNo,MessageBoxImage.Information)==MessageBoxResult.Yes)
-        {try{Process.Start(new ProcessStartInfo("https://rutube.ru/"){UseShellExecute=true});}catch(Exception ex){Log(ex.Message);}}
+        if(MessageBox.Show("Откроется сайт в браузере по умолчанию. Войдите в выбранном браузере и полностью закройте его. yt-dlp локально читает cookies; пароль не передаётся программе. Используйте отдельный профиль. Продолжить?", "Вход на сайт", MessageBoxButton.YesNo, MessageBoxImage.Information)==MessageBoxResult.Yes)
+        {try{Process.Start(new ProcessStartInfo("https://"+site+"/"){UseShellExecute=true});}catch(Exception ex){Log(ex.Message);}}
     }
     private async void UpdateClick(object sender,RoutedEventArgs e)=>await Operate(async token=>{RequireTools();Summary.Text="Обновление ядра…";var r=await RunAsync(new[]{"--ignore-config","-U"},token,line=>Ui(()=>Log(line)));Summary.Text=r.Code==0?"Проверка обновлений завершена.":"Обновление не удалось; см. журнал. Для установщика может требоваться запуск от администратора.";});
     private void WindowClosing(object? sender,CancelEventArgs e){if(operation is not null && MessageBox.Show("Остановить операцию и выйти?","Carnage",MessageBoxButton.YesNo)!=MessageBoxResult.Yes){e.Cancel=true;return;} closing=true;operation?.Cancel();}

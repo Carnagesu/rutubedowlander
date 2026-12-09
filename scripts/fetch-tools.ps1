@@ -14,7 +14,8 @@ try {
     if ((Get-FileHash "$tmp/yt-dlp.exe" -Algorithm SHA256).Hash -ne $expected) { throw 'yt-dlp checksum mismatch' }
     Copy-Item "$tmp/yt-dlp.exe" $Destination -Force
     $ff = 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip'
-Invoke-WebRequest $ff -OutFile "$tmp/ffmpeg.zip" -MaximumRetryCount 3 -RetryIntervalSec 5
+    Invoke-WebRequest $ff -OutFile "$tmp/ffmpeg.zip" -MaximumRetryCount 3 -RetryIntervalSec 5
+    if ((Get-FileHash "$tmp/ffmpeg.zip" -Algorithm SHA256).Hash -ne 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd') { throw 'FFmpeg checksum mismatch' }
     Expand-Archive "$tmp/ffmpeg.zip" -DestinationPath "$tmp/ffmpeg"
     $exe = Get-ChildItem "$tmp/ffmpeg" -Recurse -Filter ffmpeg.exe | Select-Object -First 1
     if (-not $exe) { throw 'ffmpeg.exe not found in archive' }
@@ -27,5 +28,5 @@ Invoke-WebRequest $ff -OutFile "$tmp/ffmpeg.zip" -MaximumRetryCount 3 -RetryInte
     if ($LASTEXITCODE -ne 0) { throw 'yt-dlp smoke test failed' }
     $ffVersion = & (Join-Path $Destination 'ffmpeg.exe') -version | Select-Object -First 1
     if ($LASTEXITCODE -ne 0) { throw 'ffmpeg smoke test failed' }
-    @("yt-dlp: $ytVersion", "FFmpeg: $ffVersion", "yt-dlp source: https://github.com/yt-dlp/yt-dlp", "FFmpeg build: https://www.gyan.dev/ffmpeg/builds/", "FFmpeg source: https://ffmpeg.org/download.html", "FFmpeg archive SHA256: $((Get-FileHash "$tmp/ffmpeg.zip" -Algorithm SHA256).Hash)") | Set-Content (Join-Path $Destination 'THIRD-PARTY.txt') -Encoding UTF8
+    @("yt-dlp: $ytVersion", "FFmpeg: $ffVersion", "yt-dlp source: https://github.com/yt-dlp/yt-dlp", "FFmpeg build: $ff", "FFmpeg source: https://ffmpeg.org/download.html", "FFmpeg archive SHA256: $((Get-FileHash "$tmp/ffmpeg.zip" -Algorithm SHA256).Hash)") | Set-Content (Join-Path $Destination 'THIRD-PARTY.txt') -Encoding UTF8
 } finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
